@@ -1,6 +1,6 @@
 # PyVarTracker 需求与测试对应表
 
-条款来自 [DESIGN.md](DESIGN.md)。下表列出阶段 1、2 的可观察行为和 pytest 函数名，同一函数的参数组合共用一行。
+条款来自 [DESIGN.md](DESIGN.md)。下表列出阶段 1 至 3 的可观察行为和 pytest 函数名，同一函数的参数组合共用一行。
 具体预算单位、诊断键和 JSON 版本遵循[当前内部接口](PLAN.md#已实现的内部接口)。运行环境和实测结果见[验证记录](PLAN.md#验证记录)。
 
 在已安装 `.[dev]` 的项目环境中，从仓库根目录运行全量验收。核对所有收集到的用例均通过，并检查语句和分支缺口。
@@ -77,7 +77,25 @@ python -m pytest -q --cov=src/vartrc --cov-branch --cov-report=term-missing --co
 | §2.2、§2.4、§6.3 | 多次查询共用一致视图，过期批次和移除不能覆盖新状态，编码或数据库中途失败整批回滚、可重试 | `test_a_reader_sees_one_generation_during_a_concurrent_commit`、`test_versions_prevent_replayed_updates_and_removals`、`test_failed_batches_preserve_values_and_allow_retry` |
 | §2.6、§6.2 | 配置错误可见，分类、来源和工作区在边界内可写，超限回滚，移除后释放容量 | `test_storage_limits_require_positive_integers`、`test_variable_limits_apply_to_the_final_state`、`test_workspace_limits_include_sources_and_release_replaced_values` |
 
+## 阶段 3 跟踪与运行时 · [test_runtime.py](tests/test_runtime.py)
+
+以下场景已随 Windows、Python 3.10.11 全量 pytest 通过，使用同步事件和可控故障固定时序。子进程实测使用 `spawn`，fork 重置回调通过模拟验证。详见[阶段 3 验证结果](PLAN.md#阶段-3-验证结果)。
+
+| 设计条款 | 验收行为 | 测试函数 |
+| --- | --- | --- |
+| §2.1–2.5 | 调用时复制，字典变量与批次区分，顶层和绑定对象共享版本、覆盖和移除 | `test_bound_and_top_level_calls_share_one_source` |
+| §2.2、§3.1 | 省略配置时使用用户默认工作区，配置切换时已接收批次保留原目录，采集中发生变更时拒绝提交 | `test_tracking_uses_the_default_workspace_without_configuration`、`test_workspace_changes_do_not_redirect_accepted_batches` |
+| §2.6、§3.1 | 配置错误立即抛出，环境变量及显式禁用跳过采集和线程启动，可恢复启用 | `test_invalid_configuration_preserves_previous_options`、`test_disabled_tracking_skips_capture_and_storage` |
+| §2.2、§2.6 | 非法名称、空批次和同步采集失败整批拒绝，严格模式传播异常 | `test_invalid_calls_follow_the_error_mode`、`test_capture_failure_rejects_the_whole_batch` |
+| §3.2、§6.2–6.3 | 并发按接受顺序分配版本，调用线程采集，后台编码，队列满时整批拒绝 | `test_concurrent_calls_follow_acceptance_order`、`test_queue_capacity_includes_the_inflight_batch` |
+| §3.3、§5 | 独立心跳，接管后停止旧来源，失效批次与已排队移除均不能夺回所有权 | `test_heartbeat_retires_only_the_displaced_source`、`test_takeover_rejects_inflight_and_queued_operations` |
+| §3.3、§6.3 | fork 重建锁和队列，按平台支持的启动方式验证子进程隔离和退出提交，退出时中止故障重试 | `test_fork_hook_preserves_settings_and_replaces_runtime_state`、`test_child_runtime_is_independent_of_the_parent`、`test_shutdown_finishes_pending_work_without_unbounded_retries` |
+| §2.6、§6.3 | 重试保持版本和所有权，永久错误可诊断，后续可恢复 | `test_transient_failures_retry_the_same_batch_in_order`、`test_background_rejections_are_observable_and_recoverable` |
+| §2.4、§3.3 | 写入端能报告重复版本，随后用原实例提交新版本 | `test_writer_reports_an_already_committed_version_without_reclaiming` |
+
 ## 阶段 2 手动集成验收
+
+**暂缓**　跨账号等手动场景、持续写入、实时读取和晚启动验证均已搁置。以下步骤留待恢复验收时使用。
 
 [check_workspace.py](tests/check_workspace.py) 通过阶段 2 存储接口检查 §2.2、§3.1、§5、§6.3。每轮使用新的本机测试目录，写入端会接管 `probe-A` 或 `probe-B`。各终端使用同一版本的项目，在仓库根目录运行，确保当前 Python 环境可导入 `vartrc`（可安装 `python -m pip install -e ".[dev]"`）。手动脚本独立于 pytest，以下场景待执行。
 
@@ -116,11 +134,8 @@ python tests/check_workspace.py verify C:\Users\Public\vartrc-check\run01 A B
 
 | 设计条款 | 待验证行为 | 计划阶段 |
 | --- | --- | --- |
-| §3.1、§5 | 真实系统账号、服务账号与共享目录继承权限，WAL、SHM 缺失或重建时的访问行为 | 2、6 |
-| §3.3、§5 | 运行时独立发送心跳，失去所有权后停止该来源的写入和重试 | 3 |
-| §2.2–2.5 | 顶层调用与绑定对象等价，调用路径中的名称校验、批量提交与显式移除 | 3 |
-| §2.1、§2.6、§3.2–3.3 | 显式调用、全局禁用、同步与后台错误隔离、多线程写入顺序、子进程独立初始化 | 3 |
-| §6.2–6.3 | 调用线程完成采集，后台编码写入，有界队列与存储拒绝诊断，故障恢复后最终值可见 | 3 |
+| §3.1、§5 | 真实系统账号、服务账号与共享目录继承权限，WAL、SHM 缺失或重建时的访问行为（暂缓） | 2、6 |
+| §3.3 | 在支持 `fork` 和 `forkserver` 的平台运行 `test_child_runtime_is_independent_of_the_parent`，检查真实子进程隔离与退出提交 | 6 |
 | §4、§5、§7 | CLI 和 HTML 晚启动、刷新、暂停、失联显示，查看器退出后采集继续 | 4、5 |
 | §2.1、§6.1 | NumPy 和 pandas 的形状、类型、索引、截断及对象元素隔离 | 可选类型适配 |
-| §1、§6.3、§9 | Windows/Linux、Python 3.7 和较新版本安装兼容性，双进程按 100 ms 及更长间隔持续上报和开销测量 | 6 |
+| §1、§6.3、§9 | Windows/Linux、Python 3.7 和较新版本安装兼容性，双进程按 100 ms 及更长间隔持续上报和开销测量（持续场景暂缓） | 6 |
