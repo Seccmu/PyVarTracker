@@ -51,6 +51,11 @@
 
 - [需求与测试对应表](TEST_MATRIX.md) 按设计条款列出阶段 1 至 3 的用例与后续验收项。开发依赖包含 pytest-cov 和 Hypothesis。
 
+### 持续集成（已编写，待首次运行）
+
+- [GitHub Actions](.github/workflows/ci.yml) 在目标为 `master` 的 PR、推送到 `master` 或手动触发时安装 `.[dev]` 并执行全量 pytest。[环境矩阵](TEST_MATRIX.md#持续集成环境) 包含 19 个组合，汇总检查 `CI` 要求全部通过。
+- Windows 和 Ubuntu x64 的 Python 3.10 使用阶段 3 的全包覆盖率命令，语句和分支目标均为 100%。各环境的依赖安装、测试结果和两项覆盖率实测待 GitHub 首次运行后记录。
+
 ### 阶段 3 验证结果
 
 - Windows（10.0.26300、AMD64）、Python 3.10.11、SQLite 3.40.1、pytest 9.2.0、pytest-cov 7.1.0、coverage 7.16.2、Hypothesis 6.168.5。

@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Older CPython releases need the Ubuntu 22.04 builds from actions/python-versions.
+          - {os: ubuntu-22.04, python: '3.7'}
+          - {os: ubuntu-22.04, python: '3.8'}
+          - {os: ubuntu-22.04, python: '3.9'}
+          - {os: ubuntu-24.04, python: '3.10'}
+          - {os: ubuntu-24.04, python: '3.11'}
+          - {os: ubuntu-24.04, python: '3.12'}
+          - {os: ubuntu-24.04, python: '3.13'}
+          - {os: ubuntu-24.04, python: '3.14'}
+          - {os: ubuntu-24.04, python: '3.14t'}
+          - {os: ubuntu-24.04, python: '3.15'}
+          - {os: windows-2025, python: '3.7'}
+          - {os: windows-2025, python: '3.10'}
+          - {os: windows-2025, python: '3.14'}
+          - {os: windows-2025, python: '3.14t'}
+          - {os: windows-2025, python: '3.15'}
+          - {os: ubuntu-24.04-arm, python: '3.14t'}
+          - {os: ubuntu-24.04-arm, python: '3.15'}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install project and test dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev]"
+          python -m pip list
+
+      - name: Run tests
+        shell: bash
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: |
+          python -VV
+          python -c 'import platform, sqlite3; print(platform.platform(), platform.machine(), "SQLite", sqlite3.sqlite_version)'
+          if [[ "$PYTHON_VERSION" == *t ]]; then
+            export PYTHON_GIL=0
+            python -c 'import sys; assert not sys._is_gil_enabled(), "GIL is enabled"'
+          fi
+          if [[ "$PYTHON_VERSION" == "3.10" ]]; then
+            python -m pytest -q --cov=src/vartrc --cov-branch --cov-report=term-missing --cov-fail-under=100
+          else
+            python -m pytest -q
+          fi
+
+  legacy:
+    name: ${{ matrix.system }} x64 / ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: CentOS 6
+            image: quay.io/pypa/manylinux2010_x86_64:latest
+            python: cp37-cp37m
+          - system: CentOS 7
+            image: quay.io/pypa/manylinux2014_x86_64:latest
+            python: cp312-cp312
+
+    steps:
+      # Run JavaScript actions on the host because their Node runtime needs a newer glibc.
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run tests in the legacy userspace
+        env:
+          IMAGE: ${{ matrix.image }}
+          PYTHON_ABI: ${{ matrix.python }}
+        run: |
+          docker run --rm -i --volume "$GITHUB_WORKSPACE:/workspace:ro" \
+            --env PYTHON_ABI --workdir /tmp/project "$IMAGE" bash -eu <<'BASH'
+          python_bin="/opt/python/$PYTHON_ABI/bin/python"
+          cat /etc/redhat-release
+          getconf GNU_LIBC_VERSION
+          "$python_bin" -VV
+          "$python_bin" -c 'import sqlite3; print("SQLite", sqlite3.sqlite_version)'
+          cp -R /workspace/{pyproject.toml,src,tests} .
+          "$python_bin" -m pip install --upgrade pip
+          "$python_bin" -m pip install ".[dev]"
+          "$python_bin" -m pip list
+          "$python_bin" -m pytest -q
+          BASH
+
+  ci:
+    name: CI
+    if: always()
+    needs: [test, legacy]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all test environments to pass
+        run: |
+          test "${{ needs.test.result }}" = success
+          test "${{ needs.legacy.result }}" = success

@@ -9,6 +9,21 @@
 python -m pytest -q --cov=src/vartrc --cov-branch --cov-report=term-missing --cov-fail-under=100
 ```
 
+## 持续集成环境
+
+[CI 工作流](.github/workflows/ci.yml) 在以下环境安装项目和开发依赖，执行本表中阶段 1 至 3 的全量 pytest。各组合待首次运行验证。Windows 和 Ubuntu x64 的 Python 3.10 另执行上方命令中的覆盖率检查。
+
+| 环境 | CPython | 重点验证 |
+| --- | --- | --- |
+| Ubuntu 22.04 x64 | 3.7、3.8、3.9 | §9 最低版本及旧版依赖安装 |
+| Ubuntu 24.04 x64 | 3.10 至 3.15、3.14t | §3.3 子进程隔离及退出提交，含平台提供的 `fork` 和 `forkserver` |
+| Windows Server 2025 x64 | 3.7、3.10、3.14、3.14t、3.15 | §3.1、§3.3、§5 路径、`spawn` 和 SQLite WAL |
+| Ubuntu 24.04 ARM64 | 3.14t、3.15 | §3.2、§6.3 原生 ARM64 上的并发与队列行为 |
+| manylinux2010 x64（CentOS 6，glibc 2.12） | 3.7 | §5、§9 旧版系统库下的安装和读写 |
+| manylinux2014 x64（CentOS 7，glibc 2.17） | 3.12 | §5、§9 旧版系统库下的安装和读写 |
+
+3.14t 设置 `PYTHON_GIL=0` 并检查 `sys._is_gil_enabled()` 返回假。两个容器共用 Ubuntu 宿主内核，记录镜像中 Python 实际链接的 SQLite 版本。生产机的内核、Python 与 SQLite 组合仍待现场验证，尤其是只读连接打开 WAL 数据库的行为（`test_readers_only_open_existing_wal_databases`）。
+
 ## 配置和预算 · [test_limits.py](tests/test_limits.py)
 
 | 设计条款 | 验收行为 | 测试函数 |
