@@ -3,13 +3,15 @@ Exercise snapshot isolation, safe traversal, and encoding limits from DESIGN.md 
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
 from vartrc.config import SnapshotLimits
 from vartrc.core.codec import SnapshotTooLarge
 from vartrc.core.models import Snapshot
-from vartrc.core.snapshot import Snapshotter
+from vartrc.core.snapshot import Snapshotter, _ADAPTERS
 
 
 def test_capture_preserves_shared_children_when_they_reference_an_ancestor():
@@ -186,3 +188,118 @@ def test_capture_rejects_oversized_integers_but_accepts_none():
     assert reader.capture(None) == Snapshot("NoneType", None)
     with pytest.raises(SnapshotTooLarge):
         Snapshotter(limits, strict=True).capture(1 << 1024)
+
+
+def test_capture_detaches_nonempty_sets_without_assuming_iteration_order():
+    """
+    Preserve both set kinds and their elements after the mutable input changes.
+    """
+    reader = Snapshotter(strict=True)
+    source = {1, 2}
+    mutable = reader.capture(source)
+    frozen = reader.capture(frozenset(source))
+    source.clear()
+    assert mutable.kind == "set"
+    assert frozen.kind == "frozenset"
+    for snapshot in (mutable, frozen):
+        assert snapshot.size == len(snapshot.value) == 2
+        assert isinstance(snapshot.value, tuple)
+        assert set(snapshot.value) == {Snapshot("int", 1), Snapshot("int", 2)}
+        assert snapshot.truncation is None
+    assert reader.diagnostics() == {}
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_capture_handles_a_list_size_change_during_traversal(monkeypatch, strict):
+    """
+    Detect a mid-iteration mutation and allow the next capture to succeed (DESIGN.md, section 3.2).
+
+    Args:
+        monkeypatch: Fixture restoring the integer adapter after the test.
+        strict: Whether the caller receives the original traversal error.
+    """
+    reader = Snapshotter(strict=strict)
+    data = [1, 2]
+    capture_int = _ADAPTERS[int]
+
+    def remove_sibling(capture, value, depth):
+        """
+        Remove a child after iteration starts, without relying on another thread's timing.
+
+        Args:
+            capture: State for the current traversal.
+            value: First list element.
+            depth: Element depth relative to the root.
+
+        Returns:
+            The original integer adapter's snapshot.
+        """
+        data.pop()
+        return capture_int(capture, value, depth)
+
+    monkeypatch.setitem(_ADAPTERS, int, remove_sibling)
+    if strict:
+        with pytest.raises(RuntimeError, match="size changed"):
+            reader.capture(data)
+    else:
+        assert reader.capture(data) is None
+    assert reader.capture([True]) == Snapshot("list", (Snapshot("bool", True),), 1)
+    assert reader.diagnostics() == {"capture_failed": 1}
+
+
+def test_concurrent_captures_isolate_budgets_and_accumulate_diagnostics(monkeypatch):
+    """
+    Overlap traversals of a shared child on one reader (DESIGN.md, section 3.2).
+
+    Args:
+        monkeypatch: Fixture restoring the integer adapter after all workers exit.
+    """
+    workers = 4
+    barrier = Barrier(workers, timeout=10)
+    capture_int = _ADAPTERS[int]
+
+    def capture_together(capture, value, depth):
+        """
+        Wait until all readers are inside the shared list before completing the leaf.
+
+        Args:
+            capture: State for one worker's traversal.
+            value: Shared integer leaf.
+            depth: Leaf depth relative to the root.
+
+        Returns:
+            The original integer adapter's snapshot.
+
+        Raises:
+            BrokenBarrierError: The workers did not reach the leaf together in time.
+        """
+        barrier.wait()
+        return capture_int(capture, value, depth)
+
+    monkeypatch.setitem(_ADAPTERS, int, capture_together)
+    reader = Snapshotter(SnapshotLimits(max_nodes=4), strict=True)
+    shared = [42, 43]
+    names = [f"worker-{index}" for index in range(workers)]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        snapshots = list(pool.map(reader.capture, [(name, shared) for name in names]))
+
+    child = Snapshot("list", (Snapshot("int", 42),), 2, "max_nodes")
+    for name, snapshot in zip(names, snapshots):
+        assert snapshot == Snapshot(
+            "tuple", (Snapshot("str", name, len(name)), child), 2
+        )
+    assert reader.diagnostics() == {"max_nodes": workers}
+
+
+def test_diagnostics_return_independent_copies_of_cumulative_counts():
+    """
+    Protect previous reports and internal counts from mutations in either direction.
+    """
+    reader = Snapshotter(strict=True)
+    reader.capture(object())
+    first = reader.diagnostics()
+    reader.capture(object())
+    assert first == {"unsupported": 1}
+    first.clear()
+    assert reader.diagnostics() == {"unsupported": 2}
+    assert Snapshotter().diagnostics() == {}
