@@ -49,6 +49,20 @@ python -m pytest -q --cov=src/vartrc --cov-branch --cov-report=term-missing --co
 | §2.6、§6.3 | 非法根节点触发类型错误，写入侧两种模式均只计编码失败 | `test_encoding_reports_invalid_roots_without_charging_the_byte_limit` |
 | §1、§6.2 | 默认限制下逐项核对 1000 个字典条目的编码结果 | `test_default_limits_preserve_a_thousand_dictionary_entries` |
 
+## Hypothesis 性质测试 · [test_snapshot_properties.py](tests/test_snapshot_properties.py)
+
+全量 pytest 自动收集以下用例。单独运行 `python -m pytest -q tests/test_snapshot_properties.py --hypothesis-show-statistics` 可查看每项性质的有效样例数、生成重试和失败情况。
+
+| 设计条款 | 验收行为 | 测试函数 |
+| --- | --- | --- |
+| §2.1、§6.1 | 共享子列表和外层字典清空后，已采集快照的编码仍与修改前一致 | `test_snapshot_keeps_its_encoding_after_shared_inputs_change` |
+| §6.2 | 在嵌套结构中同时限制节点数、深度和每个容器的项数，逐节点核对截断标记与累计诊断 | `test_nested_captures_obey_all_container_limits_and_report_each_truncation` |
+| §6.1、§6.2 | 不同长度的元组键即使被截断，也保留其匹配的值和完整键值对 | `test_compound_keys_keep_their_matching_values_under_node_pressure` |
+| §6.1、§6.2 | 任意文本和字节串保留允许的最长前缀、原长和截断状态 | `test_text_and_bytes_keep_the_longest_allowed_prefix` |
+| §6.2、§6.3 | 同一快照在随机字节上限及实际文档长度临界值附近，要么完整编码，要么记录超限失败 | `test_encoding_succeeds_exactly_when_the_complete_document_fits` |
+| §6.2、§6.3 | 节点预算耗尽后重复采集有序输入，编码与新采集器一致 | `test_repeated_captures_match_a_fresh_reader_after_truncation` |
+| §2.6、§6.2 | 字节耗尽后再采集整数触发失败，下一次采集可使用全部字节预算 | `test_capture_restores_the_full_byte_budget_after_failure` |
+
 ## 后续验收项
 
 以下行为待相应阶段实现和验证。新增用例时将对应条款移入上方测试表，保留仍待验收的行为。

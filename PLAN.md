@@ -41,8 +41,8 @@
 
 ## 验证记录
 
-- [需求与测试对应表](TEST_MATRIX.md) 按设计条款列出阶段 1 的用例与后续验收项。开发依赖包含 pytest-cov。
-- Windows、Python 3.10.11、pytest 9.2.0、pytest-cov 7.1.0、coverage 7.16.2。补充用例前 7 项通过，语句和分支合计覆盖率 94%。
-- 全量执行 `python -m pytest -q --cov=src/vartrc --cov-branch --cov-report=term-missing --cov-fail-under=100`。50 项全部通过，整个 `src/vartrc` 包语句覆盖 165/165、分支覆盖 50/50，均为 100%。
+- [需求与测试对应表](TEST_MATRIX.md) 按设计条款列出阶段 1 的用例与后续验收项。开发依赖包含 pytest-cov 和 Hypothesis。
+- Windows、Python 3.10.11、pytest 9.2.0、pytest-cov 7.1.0、coverage 7.16.2、Hypothesis 6.168.5。50 项固定用例分支覆盖率达到 100%。
+- 全量执行 `python -m pytest -q --cov=src/vartrc --cov-branch --cov-report=term-missing --cov-fail-under=100 --hypothesis-show-statistics`。57 项全部通过，其中 7 项[性质测试](tests/test_snapshot_properties.py)各通过 100 个有效样例。整个 `src/vartrc` 包语句覆盖 165/165、分支覆盖 50/50，均为 100%。
 - 项目约定为用户明确要求后再进行本地调试、测试和构建。Linux、Python 3.7 和其他版本的兼容性、安装与构建待验证。
 - 集成验收使用两个入口进程、约 1000 元素的字典、数组和表格，按 100 ms 或更长的间隔上报。检查同名覆盖、批量可见性、最终值、来源接管、失联及查看器晚启动。记录调用耗时、内存、写入量和查看延迟。
