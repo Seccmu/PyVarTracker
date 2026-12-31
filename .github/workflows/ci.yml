@@ -27,9 +27,12 @@ jobs:
         id: select
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
-          if [ "$EVENT_NAME" = "pull_request" ] && echo "$LABELS" | grep -Fq '"ci:full"'; then
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "refs/heads/master" ]; then
+            echo "full=true" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "pull_request" ] && echo "$LABELS" | grep -Fq '"ci:full"'; then
             echo "full=true" >> "$GITHUB_OUTPUT"
           else
             echo "full=false" >> "$GITHUB_OUTPUT"
