@@ -1,0 +1,363 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mode:
+    name: CI mode
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.select.outputs.full }}
+    steps:
+      - name: Select mode from PR label
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && echo "$LABELS" | grep -Fq '"ci:full"'; then
+            echo "full=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "full=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  fast_ubuntu:
+    name: ubuntu-24.04 / Python 3.14t
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14t'
+      - name: Install project and test dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev]"
+          python -m pip list
+      - name: Run tests
+        shell: bash
+        run: |
+          python -VV
+          python -c 'import platform, sqlite3; print(platform.platform(), platform.machine(), "SQLite", sqlite3.sqlite_version)'
+          export PYTHON_GIL=0
+          python -c 'import sys; assert not sys._is_gil_enabled(), "GIL is enabled"'
+          python -m pytest -q --cov=src/vartrc --cov-branch --cov-report=term-missing --cov-fail-under=100
+
+  fast_legacy:
+    name: ${{ matrix.system }} x64 / Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: CentOS 6 userspace
+            image: quay.io/pypa/manylinux2010_x86_64:latest
+            python: '3.7'
+          - system: CentOS 7 userspace
+            image: quay.io/pypa/manylinux2014_x86_64:latest
+            python: '3.10'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run tests in the legacy userspace
+        env:
+          IMAGE: ${{ matrix.image }}
+          TARGET_PYTHON: ${{ matrix.python }}
+        run: |
+          docker run --rm -i --volume "$GITHUB_WORKSPACE:/workspace:ro" \
+            --workdir /tmp/project \
+            --env TARGET_PYTHON \
+            "$IMAGE" bash -eu <<'BASH'
+          cat /etc/redhat-release
+          getconf GNU_LIBC_VERSION
+          cp -R /workspace/{pyproject.toml,src,tests} .
+          python_bin=
+          for candidate in /opt/python/cp3*/bin/python; do
+            [ -x "$candidate" ] || continue
+            if "$candidate" -c "import sys; raise SystemExit(sys.version_info[:2] != tuple(map(int, '$TARGET_PYTHON'.split('.'))))"; then
+              python_bin="$candidate"
+              break
+            fi
+          done
+          test -n "$python_bin"
+          echo "=== $python_bin ==="
+          "$python_bin" -VV
+          "$python_bin" -c 'import sqlite3; print("SQLite", sqlite3.sqlite_version)'
+          "$python_bin" -m pip install --upgrade pip
+          "$python_bin" -m pip install --prefer-binary ".[dev]"
+          "$python_bin" -m pip list
+          "$python_bin" -m pytest -q
+          BASH
+
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Older CPython releases need the Ubuntu 22.04 builds from actions/python-versions.
+          - {os: ubuntu-22.04, python: '3.7'}
+          - {os: ubuntu-24.04, python: '3.10'}
+          - {os: ubuntu-24.04, python: '3.14'}
+          - {os: ubuntu-24.04, python: '3.15'}
+          - {os: windows-2025, python: '3.7'}
+          - {os: windows-2025, python: '3.10'}
+          - {os: windows-2025, python: '3.14'}
+          - {os: windows-2025, python: '3.14t'}
+          - {os: windows-2025, python: '3.15'}
+          - {os: ubuntu-24.04-arm, python: '3.14t'}
+          - {os: ubuntu-24.04-arm, python: '3.15'}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install project and test dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev]"
+          python -m pip list
+
+      - name: Run tests
+        shell: bash
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: |
+          python -VV
+          python -c 'import platform, sqlite3; print(platform.platform(), platform.machine(), "SQLite", sqlite3.sqlite_version)'
+          if [[ "$PYTHON_VERSION" == *t ]]; then
+            export PYTHON_GIL=0
+            python -c 'import sys; assert not sys._is_gil_enabled(), "GIL is enabled"'
+          fi
+          if [[ "$PYTHON_VERSION" == "3.10" ]]; then
+            python -m pytest -q --cov=src/vartrc --cov-branch --cov-report=term-missing --cov-fail-under=100
+          else
+            python -m pytest -q
+          fi
+
+  legacy:
+    name: ${{ matrix.system }} x64 / Python
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: CentOS 6 userspace
+            image: quay.io/pypa/manylinux2010_x86_64:latest
+            skip: '3.7'
+          - system: CentOS 7 userspace
+            image: quay.io/pypa/manylinux2014_x86_64:latest
+            skip: '3.10'
+
+    steps:
+      # Run JavaScript actions on the host because their Node runtime needs a newer glibc.
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run tests in the legacy userspace
+        env:
+          IMAGE: ${{ matrix.image }}
+          SKIP_VERSION: ${{ matrix.skip }}
+        run: |
+          docker run --rm -i --volume "$GITHUB_WORKSPACE:/workspace:ro" \
+            --workdir /tmp/project \
+            --env SKIP_VERSION \
+            "$IMAGE" bash -eu <<'BASH'
+          cat /etc/redhat-release
+          getconf GNU_LIBC_VERSION
+          cp -R /workspace/{pyproject.toml,src,tests} .
+          ran=0
+          for python_bin in /opt/python/cp3*/bin/python; do
+            [ -x "$python_bin" ] || continue
+            if ! "$python_bin" -c 'import sys; raise SystemExit(sys.version_info < (3, 7))'; then
+              continue
+            fi
+            py_version=$("$python_bin" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+            if [ "$py_version" = "$SKIP_VERSION" ]; then
+              continue
+            fi
+            ran=1
+            echo "=== $python_bin ==="
+            "$python_bin" -VV
+            "$python_bin" -c 'import sqlite3; print("SQLite", sqlite3.sqlite_version)'
+            if "$python_bin" -c 'import sysconfig; raise SystemExit(not sysconfig.get_config_var("Py_GIL_DISABLED"))'; then
+              export PYTHON_GIL=0
+              "$python_bin" -c 'import sys; assert not sys._is_gil_enabled(), "GIL is enabled"'
+            else
+              unset PYTHON_GIL
+            fi
+            "$python_bin" -m pip install --upgrade pip
+            # Old glibc environments cannot build Rust-based package sdists.
+            "$python_bin" -m pip install --prefer-binary ".[dev]"
+            "$python_bin" -m pip list
+            "$python_bin" -m pytest -q
+          done
+          test "$ran" = 1
+          BASH
+
+  musl:
+    name: Alpine (musl) x64 / Python ${{ matrix.python }}
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.14', '3.14t', '3.15']
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run tests in the musl userspace
+        run: |
+          docker run --rm -i --volume "$GITHUB_WORKSPACE:/workspace:ro" \
+            --workdir /tmp/project \
+            --env PYTHON_BIN=/usr/local/bin/python${{ matrix.python }} \
+            --env PYTHON_VERSION=${{ matrix.python }} \
+            quay.io/pypa/musllinux_1_2_x86_64:latest bash -eu <<'BASH'
+          cat /etc/alpine-release
+          ls -l /lib/ld-musl-*.so.1
+          cp -R /workspace/pyproject.toml /workspace/src /workspace/tests .
+          "$PYTHON_BIN" -VV
+          "$PYTHON_BIN" -c 'import sqlite3; print("SQLite", sqlite3.sqlite_version)'
+          if [[ "$PYTHON_VERSION" == *t ]]; then
+            export PYTHON_GIL=0
+            "$PYTHON_BIN" -c 'import sys; assert not sys._is_gil_enabled(), "GIL is enabled"'
+          fi
+          "$PYTHON_BIN" -m pip install --upgrade pip
+          "$PYTHON_BIN" -m pip install ".[dev]"
+          "$PYTHON_BIN" -m pip list
+          "$PYTHON_BIN" -m pytest -q
+          BASH
+
+  almalinux:
+    name: AlmaLinux 9 x64 / Python ${{ matrix.python }}
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.14', '3.14t', '3.15']
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run tests in the AlmaLinux userspace
+        run: |
+          docker run --rm -i --volume "$GITHUB_WORKSPACE:/workspace:ro" \
+            --workdir /tmp/project \
+            --env PYTHON_BIN=/usr/local/bin/python${{ matrix.python }} \
+            --env PYTHON_VERSION=${{ matrix.python }} \
+            quay.io/pypa/manylinux_2_34_x86_64:latest bash -eu <<'BASH'
+          cat /etc/os-release
+          getconf GNU_LIBC_VERSION
+          cp -R /workspace/pyproject.toml /workspace/src /workspace/tests .
+          "$PYTHON_BIN" -VV
+          "$PYTHON_BIN" -c 'import sqlite3; print("SQLite", sqlite3.sqlite_version)'
+          if [[ "$PYTHON_VERSION" == *t ]]; then
+            export PYTHON_GIL=0
+            "$PYTHON_BIN" -c 'import sys; assert not sys._is_gil_enabled(), "GIL is enabled"'
+          fi
+          "$PYTHON_BIN" -m pip install --upgrade pip
+          "$PYTHON_BIN" -m pip install ".[dev]"
+          "$PYTHON_BIN" -m pip list
+          "$PYTHON_BIN" -m pytest -q
+          BASH
+
+  # Optional and full-only; keep this job out of the required ci aggregate.
+  macos:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15-intel, python: '3.7'}
+          - {os: macos-26, python: '3.10'}
+          - {os: macos-26, python: '3.14'}
+          - {os: macos-26, python: '3.14t'}
+          - {os: macos-26, python: '3.15'}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install project and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev]"
+          python -m pip list
+      - name: Run tests
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: |
+          python -VV
+          python -c 'import platform, sqlite3; print(platform.platform(), platform.machine(), "SQLite", sqlite3.sqlite_version)'
+          if [[ "$PYTHON_VERSION" == *t ]]; then
+            export PYTHON_GIL=0
+            python -c 'import sys; assert not sys._is_gil_enabled(), "GIL is enabled"'
+          fi
+          python -m pytest -q
+
+  ci:
+    name: CI
+    if: always()
+    needs: [mode, fast_ubuntu, fast_legacy, test, legacy, musl, almalinux]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require the selected test environments to pass
+        run: |
+          test "${{ needs.mode.result }}" = success
+          test "${{ needs.fast_ubuntu.result }}" = success
+          test "${{ needs.fast_legacy.result }}" = success
+          if [ "${{ needs.mode.outputs.full }}" = "true" ]; then
+            test "${{ needs.test.result }}" = success
+            test "${{ needs.legacy.result }}" = success
+            test "${{ needs.musl.result }}" = success
+            test "${{ needs.almalinux.result }}" = success
+          else
+            test "${{ needs.test.result }}" = skipped
+            test "${{ needs.legacy.result }}" = skipped
+            test "${{ needs.musl.result }}" = skipped
+            test "${{ needs.almalinux.result }}" = skipped
+          fi
