@@ -53,7 +53,7 @@
 
 ### 持续集成（已编写，待首次运行）
 
-- [GitHub Actions](.github/workflows/ci.yml) 在目标为 `master` 的 PR、推送到 `master` 或手动触发时安装 `.[dev]` 并执行全量 pytest。[环境矩阵](TEST_MATRIX.md#持续集成环境) 包含 19 个组合，汇总检查 `CI` 要求全部通过。
+- [GitHub Actions](.github/workflows/ci.yml) 在目标为 master 的 PR、推送到 master 或手动触发时安装 .[dev] 并执行全量 pytest。[环境矩阵](TEST_MATRIX.md#持续集成环境) 覆盖 17 个 GitHub 托管运行器组合，并在 CentOS 6/7 兼容容器中遍历镜像提供的全部 CPython 3.7+ 解释器，汇总检查 CI 要求全部通过。
 - Windows 和 Ubuntu x64 的 Python 3.10 使用阶段 3 的全包覆盖率命令，语句和分支目标均为 100%。各环境的依赖安装、测试结果和两项覆盖率实测待 GitHub 首次运行后记录。
 
 ### 阶段 3 验证结果
