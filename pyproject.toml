@@ -12,6 +12,9 @@ dependencies = []
 [project.optional-dependencies]
 dev = ["pytest>=7", "pytest-cov>=4", "hypothesis>=6"]
 
+[project.scripts]
+vartrc = "vartrc.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
